@@ -258,30 +258,80 @@ def format_rupiah(v):
     return f"{v:,.0f}".replace(",", ".")
 
 
+def calculate_atr14(chart_rows):
+    if not chart_rows:
+        return None
+    true_ranges = []
+    previous_close = None
+    for bar in chart_rows:
+        high = bar.get("high")
+        low = bar.get("low")
+        close = bar.get("close")
+        if high is None or low is None:
+            continue
+        if previous_close is None:
+            true_range = high - low
+        else:
+            true_range = max(
+                high - low,
+                abs(high - previous_close),
+                abs(low - previous_close),
+            )
+        true_ranges.append(true_range)
+        if close is not None:
+            previous_close = close
+    if not true_ranges:
+        return None
+    window = true_ranges[-14:]
+    return sum(window) / len(window)
+
+
 def calculate_trade_levels(row, charts):
-    """Hitung Buy Area, Take Profit, dan Stop Loss untuk baris hasil."""
+    """Hitung level trading menggunakan support, ATR14, dan rasio reward/risk."""
     chart_rows = charts.get(row["Ticker"]) or []
-    sma20 = row.get("SMA20")
-    if (sma20 is None or sma20 <= 0) and chart_rows:
-        sma20 = chart_rows[-1].get("SMA20")
+    atr = calculate_atr14(chart_rows)
+    if atr is None or atr <= 0:
+        return None
 
-    close = row.get("Close")
-    buy_reference = sma20 if sma20 and sma20 > 0 else close
-    if not buy_reference or buy_reference <= 0:
-        return None, None, None
+    support = row.get("Support_Val")
+    if support is None:
+        support = row.get("Box_Bottom")
+    if support is None:
+        sma20 = row.get("SMA20")
+        if sma20 is None and chart_rows:
+            sma20 = chart_rows[-1].get("SMA20")
+        support = sma20
+    if support is None and chart_rows:
+        lows = [bar.get("low") for bar in chart_rows[-20:] if bar.get("low") is not None]
+        support = min(lows) if lows else None
+    if support is None or support <= 0:
+        return None
 
-    buy_low = buy_reference * 0.97
-    buy_high = buy_reference * 1.03
-    buy_mid = (buy_low + buy_high) / 2
-    stop_loss = buy_mid * 0.90
+    buy_low = support
+    buy_high = support + (0.5 * atr)
+    entry = (buy_low + buy_high) / 2
+    stop_loss = support - (0.5 * atr)
+    risk = entry - stop_loss
+    if risk <= 0:
+        return None
 
-    take_profit = row.get("TP_Val")
-    if take_profit is None:
-        tp_pct = row.get("TP_Pot_pct")
-        if tp_pct is not None and close:
-            take_profit = close * (1 + tp_pct / 100)
+    resistance = row.get("Resist_Val") or row.get("TP_Val") or row.get("Box_Top")
+    rrr = None
+    if resistance is not None and resistance > entry:
+        rrr = (resistance - entry) / risk
 
-    return (buy_low, buy_high), take_profit, stop_loss
+    return {
+        "buy_low": buy_low,
+        "buy_high": buy_high,
+        "entry": entry,
+        "stop_loss": stop_loss,
+        "risk": risk,
+        "tp1": entry + (2 * risk),
+        "tp2": entry + (3 * risk),
+        "tp3": entry + (4 * risk),
+        "resistance": resistance,
+        "rrr": rrr,
+    }
 
 
 def volume_terakhir(charts, ticker):
@@ -657,14 +707,25 @@ def render_result_row(row, nomor, charts, sma20_tol_pct, big_vol_days, big_vol_r
 
     ipo_label = row.get("Post_IPO_Label")
     ipo_html = f"<span class='tag-ipo'>Listing {ipo_label}</span>" if ipo_label else ""
-    buy_area, take_profit, stop_loss = calculate_trade_levels(row, charts)
-    buy_area_html = (
-        f"{format_rupiah(buy_area[0])}–{format_rupiah(buy_area[1])}"
-        if buy_area else "-"
-    )
+    trade_levels = calculate_trade_levels(row, charts)
+    if trade_levels:
+        buy_area_html = (
+            f"{format_rupiah(trade_levels['buy_low'])}–"
+            f"{format_rupiah(trade_levels['buy_high'])}"
+        )
+        take_profit_html = (
+            f"{format_rupiah(trade_levels['tp1'])} / "
+            f"{format_rupiah(trade_levels['tp2'])} / "
+            f"{format_rupiah(trade_levels['tp3'])}"
+        )
+        stop_loss_html = format_rupiah(trade_levels["stop_loss"])
+    else:
+        buy_area_html = "-"
+        take_profit_html = "-"
+        stop_loss_html = "-"
 
     st.markdown('<div class="row-card">', unsafe_allow_html=True)
-    c1, c2, c3, c4, c5, c6 = st.columns([0.5, 1.6, 1.3, 1.1, 2.0, 1.3])
+    c1, c2, c3, c4, c5, c6 = st.columns([0.5, 1.6, 1.3, 1.1, 2.6, 1.3])
     with c1:
         st.markdown(f"<span class='rank'>{nomor}</span>", unsafe_allow_html=True)
     with c2:
@@ -684,8 +745,9 @@ def render_result_row(row, nomor, charts, sma20_tol_pct, big_vol_days, big_vol_r
         st.markdown(
             f"<span class='rank'>Buy Area</span><br>"
             f"<span class='price'>Rp {buy_area_html}</span><br>"
-            f"<span class='rank'>TP</span> <span class='price'>Rp {format_rupiah(take_profit)}</span>"
-            f"&nbsp;&nbsp;<span class='rank'>SL</span> <span class='price'>Rp {format_rupiah(stop_loss)}</span>",
+            f"<span class='rank'>TP1 / TP2 / TP3</span><br>"
+            f"<span class='price'>Rp {take_profit_html}</span><br>"
+            f"<span class='rank'>SL</span> <span class='price'>Rp {stop_loss_html}</span>",
             unsafe_allow_html=True,
         )
     with c6:
