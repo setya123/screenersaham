@@ -258,6 +258,32 @@ def format_rupiah(v):
     return f"{v:,.0f}".replace(",", ".")
 
 
+def calculate_trade_levels(row, charts):
+    """Hitung Buy Area, Take Profit, dan Stop Loss untuk baris hasil."""
+    chart_rows = charts.get(row["Ticker"]) or []
+    sma20 = row.get("SMA20")
+    if (sma20 is None or sma20 <= 0) and chart_rows:
+        sma20 = chart_rows[-1].get("SMA20")
+
+    close = row.get("Close")
+    buy_reference = sma20 if sma20 and sma20 > 0 else close
+    if not buy_reference or buy_reference <= 0:
+        return None, None, None
+
+    buy_low = buy_reference * 0.97
+    buy_high = buy_reference * 1.03
+    buy_mid = (buy_low + buy_high) / 2
+    stop_loss = buy_mid * 0.90
+
+    take_profit = row.get("TP_Val")
+    if take_profit is None:
+        tp_pct = row.get("TP_Pot_pct")
+        if tp_pct is not None and close:
+            take_profit = close * (1 + tp_pct / 100)
+
+    return (buy_low, buy_high), take_profit, stop_loss
+
+
 def volume_terakhir(charts, ticker):
     """Volume (lembar) bar terakhir dari data chart; 0 kalau tidak ada."""
     rows = charts.get(ticker)
@@ -631,9 +657,14 @@ def render_result_row(row, nomor, charts, sma20_tol_pct, big_vol_days, big_vol_r
 
     ipo_label = row.get("Post_IPO_Label")
     ipo_html = f"<span class='tag-ipo'>Listing {ipo_label}</span>" if ipo_label else ""
+    buy_area, take_profit, stop_loss = calculate_trade_levels(row, charts)
+    buy_area_html = (
+        f"{format_rupiah(buy_area[0])}–{format_rupiah(buy_area[1])}"
+        if buy_area else "-"
+    )
 
     st.markdown('<div class="row-card">', unsafe_allow_html=True)
-    c1, c2, c3, c4, c5 = st.columns([0.5, 1.6, 1.3, 1.2, 1.3])
+    c1, c2, c3, c4, c5, c6 = st.columns([0.5, 1.6, 1.3, 1.1, 2.0, 1.3])
     with c1:
         st.markdown(f"<span class='rank'>{nomor}</span>", unsafe_allow_html=True)
     with c2:
@@ -650,6 +681,14 @@ def render_result_row(row, nomor, charts, sma20_tol_pct, big_vol_days, big_vol_r
     with c4:
         st.markdown(f"<span class='{tp_class}'>{format_pct(tp_pct)}</span>", unsafe_allow_html=True)
     with c5:
+        st.markdown(
+            f"<span class='rank'>Buy Area</span><br>"
+            f"<span class='price'>Rp {buy_area_html}</span><br>"
+            f"<span class='rank'>TP</span> <span class='price'>Rp {format_rupiah(take_profit)}</span>"
+            f"&nbsp;&nbsp;<span class='rank'>SL</span> <span class='price'>Rp {format_rupiah(stop_loss)}</span>",
+            unsafe_allow_html=True,
+        )
+    with c6:
         st.markdown(f"<span class='tag'>{info['label']}</span>", unsafe_allow_html=True)
 
     expand = st.toggle(
